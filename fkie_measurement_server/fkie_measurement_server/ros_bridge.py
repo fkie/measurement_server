@@ -60,7 +60,7 @@ class MeasurementBridgeNode(Node):
         self.declare_parameter("global_frame", "map")
         self.declare_parameter("tf_fallback_latest", True)
         self.declare_parameter("server_host", "127.0.0.1")
-        self.declare_parameter("server_port", 8080)
+        self.declare_parameter("server_port", 32276)
         self.declare_parameter("utm_zone_number", 32)
         self.declare_parameter("utm_zone_letter", "U")
         self.declare_parameter("ignore_full_history", True)

@@ -18,7 +18,7 @@ Python standard library and has no dependency on ROS.
 Web server only, without ROS:
 
     pip install .
-    measurement_server --port 8080
+    measurement_server --port 32276
     # or: python -m fkie_measurement_server
 
 With ROS 2:
@@ -28,11 +28,11 @@ With ROS 2:
 
 ## Starting the web server
 
-    measurement_server --port 8080 --name test
+    measurement_server --port 32276 --name test
 
 All options are optional:
 
-- `--port N`: port to listen on (default 8080)
+- `--port N`: port to listen on (default 32276)
 - `--host ADDR`: bind address (default 0.0.0.0, use 127.0.0.1 for local use)
 - `--name NAME`: file name `<NAME>.jsonl` (default `measurements`)
 - `--data-dir DIR`: directory for measurement files (default `./measurement_data`)
@@ -72,11 +72,11 @@ Optional: `frame_id`, `z`, `pitch`, `roll`, `utm_zone_number`, `utm_zone_letter`
 
 Single measurement:
 
-    curl -X POST "http://localhost:8080/?frame_id=world&stamp=25.500&x=366188&y=5609559&z=255&yaw=0.0&pitch=0&roll=0&utm_zone_number=32&utm_zone_letter=U&client=my-system&unique_serial_id=T-4000&manufacturer_device_name=Terminator%20Modell%204000&device_classification=T&sensor=threat-level&source_type=visual&unit=of%2010&value=6"
+    curl -X POST "http://localhost:32276/?frame_id=world&stamp=25.500&x=366188&y=5609559&z=255&yaw=0.0&pitch=0&roll=0&utm_zone_number=32&utm_zone_letter=U&client=my-system&unique_serial_id=T-4000&manufacturer_device_name=Terminator%20Modell%204000&device_classification=T&sensor=threat-level&source_type=visual&unit=of%2010&value=6"
 
 Several measurements in one call (JSON array or `{"measurements": [...]}`):
 
-    curl -X POST http://localhost:8080/batch -H "Content-Type: application/json" \
+    curl -X POST http://localhost:32276/batch -H "Content-Type: application/json" \
       -d '[{"stamp":25.5,"x":1,"y":2,"yaw":0,"sensor":"a","value":1},{"stamp":26.5,"x":1,"y":2,"yaw":0,"sensor":"a","value":0}]'
 
 For batches: if one measurement is invalid, the whole batch is rejected and nothing is stored.
@@ -108,7 +108,7 @@ Python and C++ examples can be found [here](./examples/readme.md).
 
 Example:
 
-    const base = "http://localhost:8080";
+    const base = "http://localhost:32276";
     const { measurements, last_seq } = await (await fetch(`${base}/measurements`)).json();
     measurements.forEach(show);
     const es = new EventSource(`${base}/events?since=${last_seq}`);
@@ -117,7 +117,7 @@ Example:
 ## ROS 2 bridge
 
     ros2 run fkie_measurement_server measurement_ros_bridge \
-      --ros-args -p server_host:=127.0.0.1 -p server_port:=8080 -p global_frame:=map
+      --ros-args -p server_host:=127.0.0.1 -p server_port:=32276 -p global_frame:=map
 
 Subscribed topics:
 
@@ -128,7 +128,7 @@ Subscribed topics:
 Parameters:
 
 - `server_host` (default `127.0.0.1`),
-- `server_port` (default `8080`)
+- `server_port` (default `32276`)
 - `client` (default ``),
 - `global_frame` (default `map`): target frame for all poses, empty = TF disabled
 - `tf_fallback_latest` (default `true`): use the latest transform if none exists for the message stamp
@@ -158,7 +158,7 @@ Parameters:
 
 The XML start the server and the bridge:
 
-    ros2 launch fkie_measurement_server measurement_server.launch.xml port:=8080 name:=test
+    ros2 launch fkie_measurement_server measurement_server.launch.xml port:=32276 name:=test
 
     # append to the last file
     ros2 launch fkie_measurement_server measurement_server.launch.xml server_args:="--append"

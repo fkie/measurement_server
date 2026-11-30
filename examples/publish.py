@@ -4,7 +4,7 @@ import time
 import urllib.error
 import urllib.request
 
-SERVER_URL = "http://127.0.0.1:8080/measurements"
+SERVER_URL = "http://127.0.0.1:32276/measurements"
 
 
 def publish(measurement: dict[str, object]) -> None:

@@ -35,7 +35,7 @@ from .storage import (
 
 logger = logging.getLogger("fkie_measurement_server")
 
-DEFAULT_PORT = 8080
+DEFAULT_PORT = 32276
 MAX_BODY_BYTES = 10 * 1024 * 1024
 MAX_BATCH_SIZE = 10000
 KEEPALIVE_SECONDS = 15.0

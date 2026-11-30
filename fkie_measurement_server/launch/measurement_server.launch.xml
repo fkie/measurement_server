@@ -2,7 +2,7 @@
 <launch>
   <!-- Server arguments -->
   <arg name="host" default="127.0.0.1" description="Bind address of the web server"/>
-  <arg name="port" default="8080" description="Port of the web server"/>
+  <arg name="port" default="32276" description="Port of the web server"/>
   <arg name="name" default="measurements" description="Name of the measurement file"/>
   <arg name="data_dir" default="measurement_data" description="Directory for measurement files"/>
   <!-- Extra server options, e.g. "append", "clear" or "play measurement_data/test.jsonl" -->
