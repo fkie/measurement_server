@@ -7,7 +7,7 @@
 
 int main()
 {
-    const std::string server_url = "http://127.0.0.1:8080/measurements";
+    const std::string server_url = "http://localhost:8080/measurements";
 
     const double stamp = std::chrono::duration<double>(
         std::chrono::system_clock::now().time_since_epoch())
@@ -15,7 +15,7 @@ int main()
 
     const nlohmann::json measurement = {
         { "stamp", stamp },
-        { "frame_id", "map" },
+        { "frame_id", "world" },
         { "client", "robot-1" },
         { "x", 366188.0 },
         { "y", 5609559.0 },

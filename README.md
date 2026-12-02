@@ -3,10 +3,46 @@
 Web server for collecting measurements, with a ROS 2 bridge. The server only needs the
 Python standard library and has no dependency on ROS.
 
-- Measurements are posted via HTTP POST (single or as a batch).
-- They are stored in a JSON Lines file and kept in memory.
+- Measurements are posted via HTTP POST, either individually or as a batch.
+- In normal operation, they are stored in a JSON Lines file and kept in memory.
 - A GUI receives new measurements live via Server-Sent Events (SSE), without polling.
 - The ROS 2 bridge forwards measurement messages to the server and applies TF.
+
+## Architecture
+
+The server accepts measurements from the ROS 2 bridge and other HTTP clients.
+A GUI can retrieve existing measurements and receive new ones through SSE.
+The ROS 2 bridge is optional; the web server also runs independently of ROS.
+
+~~~mermaid
+flowchart LR
+
+    BR["measurement_ros_bridge"]
+    EXT["Senders<br/>curl, Python, C++"]
+
+    subgraph SRV["measurement_server - Python stdlib only"]
+        direction TB
+        API["HTTP API<br/>POST / - single<br/>POST /batch - several"]
+        MEM["In-memory history"]
+        FILE[("JSON Lines file<br/>name.jsonl")]
+        OUT["GET /measurements<br/>GET /events - SSE<br/>GET /info"]
+
+        API -->|"validate + rate limit"| MEM
+        MEM -->|"append"| FILE
+        MEM --> OUT
+        FILE -. "--play: replay<br/>--resolve: deduplicate by stamp" .-> MEM
+    end
+
+    GUI["GUI / Web client<br/>EventSource"]
+
+    BR -->|"HTTP POST"| API
+    EXT -->|"HTTP POST"| API
+    OUT -->|"live push via SSE<br/>initial load via GET"| GUI
+~~~
+
+In play mode, the server reads measurements from a file instead of storing new
+ones and rejects POST requests. The `--resolve` option is a separate operation:
+it writes a deduplicated file and exits.
 
 ## Requirements
 
@@ -17,18 +53,24 @@ Python standard library and has no dependency on ROS.
 
 Web server only, without ROS:
 
-    pip install .
-    measurement_server --port 32276
-    # or: python -m fkie_measurement_server
+~~~bash
+pip install .
+measurement_server --port 32276
+# or: python -m fkie_measurement_server
+~~~
 
 With ROS 2:
 
-    colcon build --packages-select fkie_measurement_server
-    source install/setup.bash
+~~~bash
+colcon build --packages-select fkie_measurement_server
+source install/setup.bash
+~~~
 
 ## Starting the web server
 
-    measurement_server --port 32276 --name test
+~~~bash
+measurement_server --port 32276 --name test
+~~~
 
 All options are optional:
 
@@ -68,16 +110,21 @@ Required fields:
 - `value`: measured value (number)
 
 Optional: `frame_id`, `z`, `pitch`, `roll`, `utm_zone_number`, `utm_zone_letter`,
-`unique_serial_id`, `manufacturer_device_name`, `device_classification`, `source_type`, `unit`, `client`.
+`unique_serial_id`, `manufacturer_device_name`, `device_classification`, `source_type`,
+`unit`, `client`.
 
 Single measurement:
 
-    curl -X POST "http://localhost:32276/?frame_id=world&stamp=25.500&x=366188&y=5609559&z=255&yaw=0.0&pitch=0&roll=0&utm_zone_number=32&utm_zone_letter=U&client=my-system&unique_serial_id=T-4000&manufacturer_device_name=Terminator%20Modell%204000&device_classification=T&sensor=threat-level&source_type=visual&unit=of%2010&value=6"
+~~~bash
+curl -X POST "http://localhost:32276/?frame_id=world&stamp=25.500&x=366188&y=5609559&z=255&yaw=0.0&pitch=0&roll=0&utm_zone_number=32&utm_zone_letter=U&client=my-system&unique_serial_id=T-4000&manufacturer_device_name=Terminator%20Modell%204000&device_classification=T&sensor=threat-level&source_type=visual&unit=of%2010&value=6"
+~~~
 
 Several measurements in one call (JSON array or `{"measurements": [...]}`):
 
-    curl -X POST http://localhost:32276/batch -H "Content-Type: application/json" \
-      -d '[{"stamp":25.5,"x":1,"y":2,"yaw":0,"sensor":"a","value":1},{"stamp":26.5,"x":1,"y":2,"yaw":0,"sensor":"a","value":0}]'
+~~~bash
+curl -X POST http://localhost:32276/batch -H "Content-Type: application/json" \
+  -d '[{"stamp":25.5,"x":1,"y":2,"yaw":0,"sensor":"a","value":1},{"stamp":26.5,"x":1,"y":2,"yaw":0,"sensor":"a","value":0}]'
+~~~
 
 For batches: if one measurement is invalid, the whole batch is rejected and nothing is stored.
 
@@ -108,16 +155,57 @@ Python and C++ examples can be found [here](./examples/readme.md).
 
 Example:
 
-    const base = "http://localhost:32276";
-    const { measurements, last_seq } = await (await fetch(`${base}/measurements`)).json();
-    measurements.forEach(show);
-    const es = new EventSource(`${base}/events?since=${last_seq}`);
-    es.onmessage = (ev) => show(JSON.parse(ev.data));
+~~~javascript
+const base = "http://localhost:32276";
+const { measurements, last_seq } = await (await fetch(`${base}/measurements`)).json();
+measurements.forEach(show);
+const es = new EventSource(`${base}/events?since=${last_seq}`);
+es.onmessage = (ev) => show(JSON.parse(ev.data));
+~~~
 
 ## ROS 2 bridge
 
-    ros2 run fkie_measurement_server measurement_ros_bridge \
-      --ros-args -p server_host:=127.0.0.1 -p server_port:=32276 -p global_frame:=map
+The bridge subscribes to measurement topics, applies TF where needed and forwards
+the resulting measurements to the web server over HTTP.
+
+The following diagram shows the bridge's default topic names. A sensor driver
+only needs to publish one of the supported message types.
+
+~~~mermaid
+flowchart LR
+    subgraph ROS["ROS 2"]
+        direction LR
+        DRV["Sensor driver<br/>e.g. fkie_measurement_sensor_simulator<br/>or another compatible ROS 2 driver"]
+        TF["TF tree<br/>e.g. static_transform_publisher"]
+        T1["/in_measurement<br/>Measurement"]
+        T2["/in_measurement_located<br/>MeasurementLocated"]
+        T3["measurement_array<br/>MeasurementArray"]
+        BR["measurement_ros_bridge<br/>TF transformation<br/>One measurement per MeasurementValue<br/>Queue, batching and retries"]
+
+        DRV --> T1
+        DRV --> T2
+        DRV --> T3
+        T1 --> BR
+        T2 --> BR
+        T3 --> BR
+        TF -.->|"TF lookup"| BR
+    end
+
+    API["measurement_server"]
+    BR -->|"HTTP POST"| API
+~~~
+
+The driver's topic names must match the configured bridge subscriptions; use
+topic configuration or remapping if needed. For example, the sensor simulator's
+sample configuration publishes to `measurement`, while the bridge's default
+single-measurement topic is `/in_measurement`.
+
+Start the bridge:
+
+~~~bash
+ros2 run fkie_measurement_server measurement_ros_bridge \
+  --ros-args -p server_host:=localhost -p server_port:=32276 -p global_frame:=world
+~~~
 
 Subscribed topics:
 
@@ -127,10 +215,10 @@ Subscribed topics:
 
 Parameters:
 
-- `server_host` (default `127.0.0.1`),
+- `server_host` (default `localhost`)
 - `server_port` (default `32276`)
-- `client` (default ``),
-- `global_frame` (default `map`): target frame for all poses, empty = TF disabled
+- `client` (default empty)
+- `global_frame` (default `world`): target frame for all poses, empty = TF disabled
 - `tf_fallback_latest` (default `true`): use the latest transform if none exists for the message stamp
 - `utm_zone_number` (default 32), `utm_zone_letter` (default `U`): fallback if the message has no zone
 - `ignore_full_history` (default `true`): ignore messages with `full_history`
@@ -156,25 +244,29 @@ Parameters:
 
 ## Launch files
 
-The XML start the server and the bridge:
+The launch file starts the server and the bridge:
 
-    ros2 launch fkie_measurement_server measurement_server.launch.xml port:=32276 name:=test
+~~~bash
+ros2 launch fkie_measurement_server measurement_server.launch.xml port:=32276 name:=test
 
-    # append to the last file
-    ros2 launch fkie_measurement_server measurement_server.launch.xml server_args:="--append"
+# Append to the last file
+ros2 launch fkie_measurement_server measurement_server.launch.xml server_args:="--append"
 
-    # play mode without bridge
-    ros2 launch fkie_measurement_server measurement_server.launch.xml \
-      server_args:="--play measurement_data/test.jsonl" start_bridge:=false
+# Play mode without bridge
+ros2 launch fkie_measurement_server measurement_server.launch.xml \
+  server_args:="--play measurement_data/test.jsonl" start_bridge:=false
+~~~
 
 The server is started as a normal process with `python3 -m fkie_measurement_server`.
 The workspace must be sourced for this (or the package installed with `pip`).
 
 ## Development
 
-    pip install pre-commit
-    pre-commit install
-    pre-commit run --all-files
+~~~bash
+pip install pre-commit
+pre-commit install
+pre-commit run --all-files
+~~~
 
 - Type checking with basedpyright (configuration in `pyproject.toml`)
 - Update the versions in `.pre-commit-config.yaml` with `pre-commit autoupdate`

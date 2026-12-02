@@ -4,7 +4,7 @@ import time
 import urllib.error
 import urllib.request
 
-SERVER_URL = "http://127.0.0.1:32276/measurements"
+SERVER_URL = "http://localhost:32276/measurements"
 
 
 def publish(measurement: dict[str, object]) -> None:
@@ -23,7 +23,7 @@ def publish(measurement: dict[str, object]) -> None:
 if __name__ == "__main__":
     measurement = {
         "stamp": time.time(),
-        "frame_id": "map",
+        "frame_id": "world",
         "client": "robot-1",
         "x": 366188.0,
         "y": 5609559.0,

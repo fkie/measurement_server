@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <launch>
   <!-- Server arguments -->
-  <arg name="host" default="127.0.0.1" description="Bind address of the web server"/>
+  <arg name="host" default="localhost" description="Bind address of the web server"/>
   <arg name="port" default="32276" description="Port of the web server"/>
   <arg name="name" default="measurements" description="Name of the measurement file"/>
   <arg name="data_dir" default="measurement_data" description="Directory for measurement files"/>
@@ -10,10 +10,10 @@
 
   <!-- Bridge arguments -->
   <arg name="start_bridge" default="true" description="Start the ROS 2 bridge (set to false in play mode)"/>
-  <arg name="bridge_host" default="127.0.0.1" description="Host of the web server as seen by the bridge"/>
+  <arg name="bridge_host" default="localhost" description="Host of the web server as seen by the bridge"/>
   <arg name="client" default="robot" description="The client name"/>
   <arg name="topic" default="measurement_array" description="Input topic of the bridge"/>
-  <arg name="global_frame" default="map" description="Target frame for all poses"/>
+  <arg name="global_frame" default="world" description="Target frame for all poses"/>
   <arg name="utm_zone_number" default="32" description="Default UTM zone number"/>
   <arg name="utm_zone_letter" default="U" description="Default UTM zone letter"/>
   <arg name="sensor_frame" default="sensor_frame"/>

@@ -57,9 +57,9 @@ class MeasurementBridgeNode(Node):
         self.declare_parameter(
             "topic_sub_measurement_located", "/in_measurement_located"
         )
-        self.declare_parameter("global_frame", "map")
+        self.declare_parameter("global_frame", "world")
         self.declare_parameter("tf_fallback_latest", True)
-        self.declare_parameter("server_host", "127.0.0.1")
+        self.declare_parameter("server_host", "localhost")
         self.declare_parameter("server_port", 32276)
         self.declare_parameter("utm_zone_number", 32)
         self.declare_parameter("utm_zone_letter", "U")
