@@ -9,7 +9,7 @@
   <arg name="server_args" default="" description="Additional options for the web server"/>
 
   <!-- Bridge arguments -->
-  <arg name="start_bridge" default="true" description="Start the ROS 2 bridge (set to false in play mode)"/>
+  <arg name="start_bridge" default="True" description="Start the ROS 2 bridge (set to false in play mode)"/>
   <arg name="bridge_host" default="localhost" description="Host of the web server as seen by the bridge"/>
   <arg name="client" default="robot" description="The client name"/>
   <arg name="topic" default="measurement_array" description="Input topic of the bridge"/>
