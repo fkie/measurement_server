@@ -20,6 +20,9 @@ logger = logging.getLogger("fkie_measurement_server")
 # Change this tuple if the key should be e.g. ("stamp", "unique_serial_id", "sensor").
 RESOLVE_KEY_FIELDS = ("stamp",)
 
+# Marker sent to live subscribers when the store was reset
+RESET_EVENT: dict[str, Any] = {"event": "reset"}
+
 
 def read_jsonl(path: Path) -> list[dict[str, Any]]:
     """Read a JSON Lines file. Broken lines are skipped and counted."""
@@ -246,6 +249,37 @@ class MeasurementStore:
     def subscriber_count(self) -> int:
         with self._lock:
             return len(self._subscribers)
+
+    def reset(self) -> tuple[Path | None, int]:
+        """Archive the current file, clear memory and start a new empty file.
+
+        Returns (archived_path, cleared_count). archived_path is None if there
+        was no file or it was empty. Raises OSError if the file cannot be
+        renamed (nothing is changed then) or the new file cannot be created.
+        """
+        with self._lock:
+            archived: Path | None = None
+            if self._file_path is not None:
+                # May raise OSError: memory is still untouched at this point
+                archived = rotate_existing(self._file_path)
+
+            cleared = len(self._items)
+            self._items.clear()
+
+            # Tell live clients that sequence numbers start from 1 again
+            for sub in list(self._subscribers):
+                try:
+                    sub.inbox.put_nowait(RESET_EVENT)
+                except queue.Full:
+                    sub.closed = True
+                    self._subscribers.discard(sub)
+                    logger.warning("Slow subscriber dropped")
+
+            if self._file_path is not None:
+                # Create the new empty file (same as open() at startup)
+                with open(self._file_path, "a", encoding="utf-8"):
+                    pass
+            return archived, cleared
 
     def close(self) -> None:
         """Wake up all subscribers (the file is closed after every write)."""

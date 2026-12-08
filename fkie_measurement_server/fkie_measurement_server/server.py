@@ -1,6 +1,7 @@
 """ROS-independent measurement web server (HTTP + Server-Sent Events)."""
 
 import argparse
+import hmac
 import json
 import logging
 import math
@@ -18,6 +19,10 @@ from typing import Any, cast
 from urllib.parse import parse_qsl, urlsplit
 
 from . import __version__
+from .admin_page import (
+    ADMIN_CSP,
+    ADMIN_HTML,
+)
 from .measurement import ValidationError, validate_measurement
 from .ratelimit import (
     DEFAULT_MAX_BATCH_RATE,
@@ -40,7 +45,13 @@ MAX_BODY_BYTES = 10 * 1024 * 1024
 MAX_BATCH_SIZE = 10000
 KEEPALIVE_SECONDS = 15.0
 POST_PATHS = ("/", "/measurements", "/batch")
+ADMIN_PATH = "/admin"
+RESET_PATH = "/reset"
 NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+# Reset ID: URL-safe characters only, so it works in headers and query strings
+RESET_ID_PATTERN = re.compile(r"^[A-Za-z0-9._~-]{1,128}$")
+# Used to hide the reset ID in log output
+RESET_ID_QUERY = re.compile(r"([?&]id=)[^&\s]*")
 
 
 class HttpError(Exception):
@@ -68,6 +79,7 @@ class MeasurementHTTPServer(ThreadingHTTPServer):
         name: str,
         read_only: bool,
         file_path: Path | None,
+        reset_id: str | None = None,
     ) -> None:
         super().__init__(address, handler)
         self.store = store
@@ -75,6 +87,7 @@ class MeasurementHTTPServer(ThreadingHTTPServer):
         self.name = name
         self.read_only = read_only
         self.file_path = file_path
+        self.reset_id = reset_id
 
     def info(self) -> dict[str, Any]:
         return {
@@ -87,6 +100,7 @@ class MeasurementHTTPServer(ThreadingHTTPServer):
             "max_rate_hz": self.limiter.max_rate,
             "max_batch_rate_hz": self.limiter.max_batch_rate,
             "rate_limited_requests": self.limiter.rejected,
+            "reset_protected": self.reset_id is not None,
         }
 
 
@@ -100,7 +114,8 @@ class RequestHandler(BaseHTTPRequestHandler):
         return cast(MeasurementHTTPServer, self.server)
 
     def log_message(self, format: str, *args: Any) -> None:
-        logger.debug("%s - %s", self.address_string(), format % args)
+        message = RESET_ID_QUERY.sub(r"\1***", format % args)
+        logger.debug("%s - %s", self.address_string(), message)
 
     # ---------------------------------------------------------------- helpers
     def _send_cors_headers(self) -> None:
@@ -108,6 +123,10 @@ class RequestHandler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Last-Event-ID")
         self.send_header("Access-Control-Expose-Headers", "Retry-After")
+        self.send_header(
+            "Access-Control-Allow-Headers",
+            "Content-Type, Last-Event-ID, X-Reset-Id",
+        )
 
     def _send_json(
         self, status: int, payload: Any, headers: dict[str, str] | None = None
@@ -134,6 +153,21 @@ class RequestHandler(BaseHTTPRequestHandler):
             payload["retry_after"] = round(retry_after, 3)
             headers = {"Retry-After": str(max(1, math.ceil(retry_after)))}
         self._send_json(status, payload, headers)
+
+    def _send_html(self, html: str) -> None:
+        body = html.encode("utf-8")
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Content-Security-Policy", ADMIN_CSP)
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            logger.debug("Client closed the connection before the page was sent")
 
     @staticmethod
     def _int_param(
@@ -168,6 +202,8 @@ class RequestHandler(BaseHTTPRequestHandler):
                 self._handle_history(query)
             elif path == "/events":
                 self._handle_events(query)
+            elif path == ADMIN_PATH:
+                self._send_html(ADMIN_HTML)
             else:
                 raise HttpError(404, f"Unknown path '{path}'")
         except HttpError as exc:
@@ -180,6 +216,9 @@ class RequestHandler(BaseHTTPRequestHandler):
         try:
             parts = urlsplit(self.path)
             path = parts.path.rstrip("/") or "/"
+            if path == RESET_PATH:
+                self._handle_reset(dict(parse_qsl(parts.query, keep_blank_values=True)))
+                return
             if path not in POST_PATHS:
                 raise HttpError(404, f"Unknown path '{path}'")
             app = self.app
@@ -247,7 +286,9 @@ class RequestHandler(BaseHTTPRequestHandler):
         except HttpError as exc:
             self._send_error_json(exc.status, exc.message, exc.retry_after)
         except Exception:  # pylint: disable=broad-except
-            logger.exception("Unhandled error in POST %s", self.path)
+            logger.exception(
+                "Unhandled error in POST %s", RESET_ID_QUERY.sub(r"\1***", self.path)
+            )
             self._send_error_json(500, "Internal server error")
 
     # ------------------------------------------------------------ POST parsing
@@ -271,6 +312,51 @@ class RequestHandler(BaseHTTPRequestHandler):
         if len(body) < length:
             raise HttpError(400, "Incomplete request body")
         return body
+
+    def _handle_reset(self, query: dict[str, str]) -> None:
+        """Archive the current file, clear the cache and start a new file."""
+        app = self.app
+        client_ip = self.client_address[0]
+        if app.read_only:
+            raise HttpError(409, "Server is in play mode, reset is not available")
+
+        expected = app.reset_id
+        if expected is not None:
+            given = self.headers.get("X-Reset-Id") or query.get("id") or ""
+            if not given:
+                logger.warning("Reset refused for %s: reset ID missing", client_ip)
+                raise HttpError(
+                    403,
+                    "Reset is protected: send the reset ID "
+                    "(header 'X-Reset-Id' or parameter 'id')",
+                )
+            # Constant-time comparison to avoid timing attacks
+            if not hmac.compare_digest(given.encode("utf-8"), expected.encode("utf-8")):
+                logger.warning("Reset refused for %s: invalid reset ID", client_ip)
+                raise HttpError(403, "Invalid reset ID")
+
+        _ = self._read_body()  # drain the body (content is ignored)
+        try:
+            archived, cleared = app.store.reset()
+        except OSError as exc:
+            logger.error("Reset failed: %s", exc)
+            raise HttpError(500, "Could not reset measurement file") from exc
+
+        logger.warning(
+            "Reset requested by %s: %d measurement(s) cleared, archived to %s",
+            client_ip,
+            cleared,
+            archived,
+        )
+        self._send_json(
+            200,
+            {
+                "status": "ok",
+                "cleared": cleared,
+                "archived": str(archived) if archived else None,
+                "file": str(app.file_path) if app.file_path else None,
+            },
+        )
 
     @staticmethod
     def _collect_records(
@@ -361,8 +447,12 @@ class RequestHandler(BaseHTTPRequestHandler):
             logger.info("Event client disconnected: %s", self.client_address[0])
 
     def _write_event(self, item: dict[str, Any]) -> None:
-        data = json.dumps(item, ensure_ascii=False, separators=(",", ":"))
-        self.wfile.write(f"id: {item['seq']}\ndata: {data}\n\n".encode())
+        if item.get("event") == "reset":
+            # id: 0 resets the client's Last-Event-ID, seq starts from 1 again
+            self.wfile.write(b"id: 0\nevent: reset\ndata: {}\n\n")
+        else:
+            data = json.dumps(item, ensure_ascii=False, separators=(",", ":"))
+            self.wfile.write(f"id: {item['seq']}\ndata: {data}\n\n".encode())
         self.wfile.flush()
 
 
@@ -381,6 +471,14 @@ def _name_type(text: str) -> str:
     if not NAME_PATTERN.match(text):
         raise argparse.ArgumentTypeError(
             "name may only contain letters, digits, '.', '_' and '-' and must start with a letter or digit"
+        )
+    return text
+
+
+def _reset_id_type(text: str) -> str:
+    if not RESET_ID_PATTERN.match(text):
+        raise argparse.ArgumentTypeError(
+            "reset ID may only contain letters, digits, '.', '_', '~' and '-' (1 to 128 characters)"
         )
     return text
 
@@ -463,6 +561,13 @@ def build_parser() -> argparse.ArgumentParser:
         type=_non_negative_float,
         default=DEFAULT_MAX_BATCH_RATE,
         help=f"max. batches (>1 measurement) per second and client (default {DEFAULT_MAX_BATCH_RATE:g}, 0 = unlimited)",
+    )
+    _ = parser.add_argument(
+        "--reset-id",
+        type=_reset_id_type,
+        default=None,
+        metavar="ID",
+        help="if set, POST /reset is only accepted with this ID (default: no protection)",
     )
     _ = parser.add_argument(
         "-v", "--verbose", action="store_true", help="enable debug logging"
@@ -557,6 +662,7 @@ def _run_server(args: argparse.Namespace) -> int:
     limiter = RateLimiter(float(args.max_rate), float(args.max_batch_rate))
     host = str(args.host)
     port = int(args.port)
+    reset_id = str(args.reset_id) if args.reset_id else None
     try:
         httpd = MeasurementHTTPServer(
             (host, port),
@@ -566,6 +672,7 @@ def _run_server(args: argparse.Namespace) -> int:
             name=name,
             read_only=bool(args.play),
             file_path=file_path,
+            reset_id=reset_id,
         )
     except OSError as exc:
         logger.error("Cannot listen on %s:%d: %s", host, port, exc)
@@ -596,6 +703,11 @@ def _run_server(args: argparse.Namespace) -> int:
     )
     if host == "0.0.0.0":
         logger.warning("Listening on all interfaces, there is no authentication")
+    if not args.play:
+        logger.info(
+            "POST /reset is %s",
+            "protected by a reset ID" if reset_id else "NOT protected (no --reset-id)",
+        )
 
     shutdown_requested = threading.Event()
 
@@ -628,6 +740,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.resolve_output and not args.resolve:
         parser.error("--resolve-output requires --resolve")
+    if args.reset_id and (args.play or args.resolve):
+        parser.error("--reset-id cannot be combined with --play or --resolve")
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
         format="%(asctime)s [%(levelname)s] %(message)s",

@@ -5,6 +5,8 @@ Python standard library and has no dependency on ROS.
 
 - Measurements are posted via HTTP POST, either individually or as a batch.
 - In normal operation, they are stored in a JSON Lines file and kept in memory.
+- The server can be reset at runtime via `POST /reset`: the current file is archived,
+  the in-memory history is cleared and a new file is started, without restarting the process.
 - A GUI receives new measurements live via Server-Sent Events (SSE), without polling.
 - The ROS 2 bridge forwards measurement messages to the server and applies TF.
 
@@ -30,7 +32,8 @@ flowchart LR
         API -->|"validate + rate limit"| MEM
         MEM -->|"append"| FILE
         MEM --> OUT
-        FILE -. "--play: replay<br/>--resolve: deduplicate by stamp" .-> MEM
+        FILE -. "--play: replay<br/>--resolve: deduplicate
+        by stamp" .-> MEM
     end
 
     GUI["GUI / Web client<br/>EventSource"]
@@ -41,8 +44,8 @@ flowchart LR
 ~~~
 
 In play mode, the server reads measurements from a file instead of storing new
-ones and rejects POST requests. The `--resolve` option is a separate operation:
-it writes a deduplicated file and exits.
+ones and rejects POST requests (including `/reset`). The `--resolve` option is a
+separate operation: it writes a deduplicated file and exits.
 
 ## Requirements
 
@@ -86,6 +89,7 @@ All options are optional:
 - `--resolve-output FILE`: output file for `--resolve` (default `<input>_resolved.jsonl`)
 - `--max-rate HZ`: max. single measurements per second and client (default 10, 0 = unlimited)
 - `--max-batch-rate HZ`: max. batches per second and client (default 0.1, 0 = unlimited)
+- `--reset-id ID`: if set, `POST /reset` is only accepted with this ID (default: no protection). Allowed characters: letters, digits, `.`, `_`, `~`, `-` (max. 128). Not usable with `--play` or `--resolve`.
 - `-v`: debug output
 
 `--append`, `--clear`, `--play` and `--resolve` are mutually exclusive.
@@ -98,6 +102,9 @@ All options are optional:
 - `--clear` also deletes these renamed files.
 - `--resolve` only compares the field `stamp`. The key can be extended with
   `RESOLVE_KEY_FIELDS` in `storage.py`, e.g. by `unique_serial_id` and `sensor`.
+- `POST /reset` does the same as a start without `--append` while the server keeps running:
+  the current file is renamed to `<name>_<YYYYmmdd_HHMMSS>.jsonl` and a new empty
+  `<name>.jsonl` is created (see [Resetting the server](#resetting-the-server)).
 
 ## Sending measurements
 
@@ -134,7 +141,7 @@ Python and C++ examples can be found [here](./examples/readme.md).
 
 - `201`: stored (`accepted`, `first_seq`, `last_seq`)
 - `400`: required fields missing or invalid values (the text names the fields, batches include the index)
-- `409`: server runs in play mode
+- `409`: server runs in play mode (also for `POST /reset`)
 - `413`: body or batch too large (max. 10 MB or 10000 measurements)
 - `429`: rate limit exceeded (header `Retry-After`)
 - `500`: file not writable
@@ -146,12 +153,56 @@ Python and C++ examples can be found [here](./examples/readme.md).
 - Both counters are separate. Rejected requests are not counted.
 - A tolerance of 5 % against timing jitter applies.
 
+## Resetting the server
+
+`POST /reset` starts a new recording without restarting the process:
+
+- The current file is archived as `<name>_<YYYYmmdd_HHMMSS>.jsonl` (timestamp = modification
+  time, a counter is appended on name collisions). The old data is kept.
+- The in-memory history is cleared. `seq` starts at 1 again.
+- A new empty `<name>.jsonl` is created.
+- If the current file is empty or missing, no archive file is created.
+- Connected SSE clients stay connected and receive a `reset` event (see below).
+- The request body is ignored. The endpoint is not rate limited.
+
+If the server was started with `--reset-id`, the ID must be sent as header `X-Reset-Id`
+or as query parameter `id`. Without a matching ID the reset is refused and nothing is changed.
+
+~~~bash
+curl -X POST http://localhost:32276/reset                                  # without --reset-id
+curl -X POST http://localhost:32276/reset -H "X-Reset-Id: my-secret-42"    # with --reset-id
+curl -X POST "http://localhost:32276/reset?id=my-secret-42"                # alternative
+~~~
+
+Example response:
+
+~~~json
+{"status":"ok","cleared":42,"archived":"measurement_data/measurements_20261208_141900.jsonl","file":"measurement_data/measurements.jsonl"}
+~~~
+
+Responses:
+
+- `200`: reset done (`cleared`, `archived` or `null`, `file`)
+- `403`: the server requires a reset ID and it is missing or wrong
+- `409`: server runs in play mode
+- `500`: file could not be renamed or created (if renaming fails, nothing is changed)
+
+
+A reset can also be triggered in the browser via the [admin page](#retrieving-data-gui)
+(`/admin`). The page does not change anything by itself; it only sends `POST /reset`.
+
 ## Retrieving data (GUI)
 
 - `GET /measurements?since=N&limit=M`: existing measurements (`since` = last known `seq`)
 - `GET /events[?since=N]`: live stream (SSE). With `since`, missed measurements are sent
   first, then live data. `EventSource` resumes after a connection loss via `Last-Event-ID`.
-- `GET /info`: status (mode, file, count, clients, limits)
+  After `POST /reset`, all connected clients receive the event `reset` (with `id: 0`).
+  Clients should then discard their local data, because `seq` starts at 1 again.
+  A client that reconnects with an old `Last-Event-ID` from before the reset gets
+  no matching backlog; it should load `GET /measurements` again.
+- `GET /info`: status (mode, file, count, clients, limits, `reset_protected`). The reset ID itself is never shown.
+- `GET /admin`: simple admin page in the browser (status and reset button). The reset ID
+  is entered in the page and sent as header `X-Reset-Id`. Example: `http://localhost:32276/admin`
 
 Example:
 
@@ -161,6 +212,7 @@ const { measurements, last_seq } = await (await fetch(`${base}/measurements`)).j
 measurements.forEach(show);
 const es = new EventSource(`${base}/events?since=${last_seq}`);
 es.onmessage = (ev) => show(JSON.parse(ev.data));
+es.addEventListener("reset", () => clearView()); // server was reset, seq starts at 1
 ~~~
 
 ## ROS 2 bridge
@@ -209,7 +261,7 @@ ros2 run fkie_measurement_server measurement_ros_bridge \
 
 Subscribed topics:
 
-- `topic_sub_measurement_array` (`MeasurementArray`, default `measurement_array`)
+- `topic_sub_measurement_array` (`MeasurementArray`, default `measurement_array`, empty = disabled)
 - `topic_sub_measurement` (`Measurement`, default `/in_measurement`, empty = disabled)
 - `topic_sub_measurement_located` (`MeasurementLocated`, default `/in_measurement_located`, empty = disabled)
 
@@ -276,6 +328,17 @@ pre-commit run --all-files
 - The server has no authentication. Use `--host 127.0.0.1` for local operation.
 - The whole history is kept in memory.
 - Several senders behind the same IP share the rate limit.
+- `POST /reset` is protected only if the server was started with `--reset-id`. Without it, anyone who
+  can reach the server (or any web page via CORS) can trigger a reset. No data is deleted, since the
+  file is archived.
+- The reset ID is sent in plain text (HTTP, no TLS) and is visible in the process list
+  (`ps`) and shell history. It protects against accidental or casual resets, not against
+  attackers in the network.
+- Failed reset attempts are logged as warnings; the ID is masked in debug logs.
+- Archived files accumulate until they are removed with `--clear` on the next start.
+- `GET /admin` itself is not protected and shows the same status as `GET /info`. A reset
+  from the page still needs the reset ID if `--reset-id` is set. The ID is not stored by the
+  page. The page cannot be embedded in other pages (`X-Frame-Options`, CSP).
 
 ## License
 

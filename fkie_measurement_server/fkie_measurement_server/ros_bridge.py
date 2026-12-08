@@ -92,7 +92,9 @@ class MeasurementBridgeNode(Node):
 
         url = f"http://{host}:{port}/"
         self.get_logger().info("Started with parameters:")
-        self.get_logger().info(f"  topic_sub_measurement_array: {self.topic_array}")
+        self.get_logger().info(
+            f"  topic_sub_measurement_array: {self.topic_array or '(disabled)'}"
+        )
         self.get_logger().info(
             f"  topic_sub_measurement: {topic_measurement or '(disabled)'}"
         )
@@ -131,9 +133,10 @@ class MeasurementBridgeNode(Node):
         )
         self._sender.start()
 
-        _ = self.create_subscription(
-            MeasurementArray, self.topic_array, self._on_array, 10
-        )
+        if self.topic_array:
+            _ = self.create_subscription(
+                MeasurementArray, self.topic_array, self._on_array, 10
+            )
         if topic_measurement:
             _ = self.create_subscription(
                 Measurement, topic_measurement, self._on_measurement, 10
