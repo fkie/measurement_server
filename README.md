@@ -57,7 +57,8 @@ separate operation: it writes a deduplicated file and exits.
 Web server only, without ROS:
 
 ~~~bash
-pip install .
+cd fkie_measurement_server
+pip install . --break-system-packages
 measurement_server --port 32276
 # or: python -m fkie_measurement_server
 ~~~

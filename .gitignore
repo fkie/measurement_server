@@ -1,5 +1,7 @@
 __pycache__
 .vscode
 .ruff_cache/
+build/
+*.egg-info/
 measurement_data/
 examples/publish
